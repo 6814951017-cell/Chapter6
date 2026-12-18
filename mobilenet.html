@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TensorFlow.js Test</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+</head>
+<body>
+    <h1>TensorFlow.js Image Classification Test</h1>
+    <input type="file" id="imageUploader" accept="image/*" />
+    <div id="result">
+        <p>Loading model... please wait.</p>
+    </div>
+    <img id="uploadedImage" style="max-width: 300px; display: none;" alt="Uploaded Preview" />
+
+    <script>
+        const imageUploader = document.getElementById('imageUploader');
+        const resultDiv = document.getElementById('result');
+        const uploadedImage = document.getElementById('uploadedImage');
+
+        let labels = null; // เก็บรายชื่อคลาสไว้ ไม่ต้องโหลดซ้ำทุกครั้ง
+
+        async function loadModel() {
+            // Load the MobileNet model from TensorFlow Hub
+            console.log("Loading model...");
+            const model = await tf.loadGraphModel(
+                'https://tfhub.dev/google/tfjs-model/imagenet/mobilenet_v2_100_224/classification/3/default/1',
+                { fromTFHub: true }
+            );
+
+            // โหลดรายชื่อคลาส ImageNet (1000 คลาส)
+            labels = await fetch('https://storage.googleapis.com/download.tensorflow.org/data/imagenet_class_index.json')
+                .then(res => res.json());
+
+            console.log("Model loaded.");
+            return model;
+        }
+
+        async function classifyImage(model, imgElement) {
+            // 1) Preprocess the image
+            const tensor = tf.browser.fromPixels(imgElement)
+                .resizeNearestNeighbor([224, 224]) // MobileNet expects 224x224
+                .toFloat()
+                .div(tf.scalar(255.0))
+                .expandDims(); // Add batch dimension
+
+            // 2) Perform classification + softmax (แก้ปัญหา Confidence เกิน 100%)
+            const logits = model.predict(tensor);
+            const probsTensor = tf.softmax(logits);
+            const predictions = await probsTensor.data();
+            tf.dispose([tensor, logits, probsTensor]);
+
+            const topPrediction = Array.from(predictions)
+                .map((prob, index) => ({ index, prob }))
+                .sort((a, b) => b.prob - a.prob)[0]; // Get the top prediction
+
+            // 3) Display the result
+            // โมเดลมี 1001 คลาส (index 0 = background) แต่ไฟล์ labels มี 1000 คลาส
+            // จึงต้องใช้ index - 1
+            const label = topPrediction.index === 0
+                ? 'background'
+                : labels[topPrediction.index - 1][1];
+
+            resultDiv.innerHTML = `
+                <p>Prediction: <strong>${label}</strong></p>
+                <p>Confidence: ${(topPrediction.prob * 100).toFixed(2)}%</p>
+            `;
+        }
+
+        async function main() {
+            const model = await loadModel();
+            resultDiv.innerHTML = '<p>Upload an image to classify.</p>';
+
+            imageUploader.addEventListener('change', async (event) => {
+                const file = event.target.files[0];
+                if (!file) return;
+
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    uploadedImage.src = e.target.result;
+                    uploadedImage.style.display = "block";
+                    uploadedImage.onload = () => classifyImage(model, uploadedImage);
+                };
+                reader.readAsDataURL(file);
+            });
+        }
+
+        main();
+    </script>
+</body>
+</html>

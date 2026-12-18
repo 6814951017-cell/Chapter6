@@ -1,0 +1,13 @@
+# Virtual environment (ใหญ่มาก ไม่ต้องส่ง)
+.venv/
+venv/
+ENV/
+
+# Python
+__pycache__/
+*.pyc
+
+# ไฟล์ระบบ / editor
+.DS_Store
+Thumbs.db
+.vscode/
