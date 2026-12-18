@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BlazeFace Face Detection</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface@0.0.7"></script>
+    <style>
+        body { font-family: sans-serif; max-width: 720px; margin: 24px auto; padding: 0 12px; }
+        .box { position: relative; display: inline-block; margin-top: 12px; }
+        canvas, video { max-width: 100%; display: block; }
+        #overlay { position: absolute; top: 0; left: 0; }
+        button { padding: 6px 14px; margin-right: 8px; }
+    </style>
+</head>
+<body>
+    <h1>BlazeFace Face Detection</h1>
+    <p id="status">กำลังโหลดโมเดล... กรุณารอสักครู่</p>
+
+    <input type="file" id="imageUploader" accept="image/*" disabled />
+    <button id="camBtn" disabled>เปิดกล้อง</button>
+    <button id="stopBtn" disabled>ปิดกล้อง</button>
+
+    <p id="result"></p>
+
+    <!-- โหมดอัปโหลดรูป -->
+    <div class="box" id="imgBox" style="display:none;">
+        <img id="uploadedImage" alt="Uploaded Preview" style="max-width:100%; display:block;" />
+        <canvas id="imgCanvas" style="position:absolute; top:0; left:0;"></canvas>
+    </div>
+
+    <!-- โหมดกล้อง -->
+    <div class="box" id="camBox" style="display:none;">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="overlay"></canvas>
+    </div>
+
+    <script>
+        const statusEl = document.getElementById('status');
+        const resultEl = document.getElementById('result');
+        const uploader = document.getElementById('imageUploader');
+        const camBtn = document.getElementById('camBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const img = document.getElementById('uploadedImage');
+        const imgBox = document.getElementById('imgBox');
+        const imgCanvas = document.getElementById('imgCanvas');
+        const camBox = document.getElementById('camBox');
+        const video = document.getElementById('video');
+        const overlay = document.getElementById('overlay');
+
+        let model = null;
+        let stream = null;
+        let running = false;
+
+        // วาดกรอบใบหน้า + จุดสังเกต 6 จุด (ตา หู จมูก ปาก)
+        function drawFaces(ctx, faces) {
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#00cc44';
+            ctx.fillStyle = '#ff3333';
+            faces.forEach(face => {
+                const [x1, y1] = face.topLeft;
+                const [x2, y2] = face.bottomRight;
+                ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+                face.landmarks.forEach(([lx, ly]) => {
+                    ctx.beginPath();
+                    ctx.arc(lx, ly, 4, 0, 2 * Math.PI);
+                    ctx.fill();
+                });
+            });
+        }
+
+        function showResult(faces) {
+            if (faces.length === 0) {
+                resultEl.textContent = 'ไม่พบใบหน้า';
+                return;
+            }
+            const scores = faces.map(f => (f.probability[0] * 100).toFixed(1) + '%');
+            resultEl.textContent = `พบใบหน้า ${faces.length} ใบหน้า (ความมั่นใจ: ${scores.join(', ')})`;
+        }
+
+        // ---------- โหมดอัปโหลดรูป ----------
+        async function detectImage() {
+            imgCanvas.width = img.clientWidth;
+            imgCanvas.height = img.clientHeight;
+            const faces = await model.estimateFaces(img, false);
+
+            // ปรับพิกัดจากขนาดจริงของรูปให้ตรงกับขนาดที่แสดงบนหน้าเว็บ
+            const sx = img.clientWidth / img.naturalWidth;
+            const sy = img.clientHeight / img.naturalHeight;
+            const scaled = faces.map(f => ({
+                topLeft: [f.topLeft[0] * sx, f.topLeft[1] * sy],
+                bottomRight: [f.bottomRight[0] * sx, f.bottomRight[1] * sy],
+                landmarks: f.landmarks.map(([x, y]) => [x * sx, y * sy]),
+                probability: f.probability
+            }));
+
+            const ctx = imgCanvas.getContext('2d');
+            ctx.clearRect(0, 0, imgCanvas.width, imgCanvas.height);
+            drawFaces(ctx, scaled);
+            showResult(faces);
+        }
+
+        uploader.addEventListener('change', (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+            stopCamera();
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                img.onload = detectImage;
+                img.src = e.target.result;
+                imgBox.style.display = 'inline-block';
+            };
+            reader.readAsDataURL(file);
+        });
+
+        // ---------- โหมดกล้อง ----------
+        async function loop() {
+            if (!running) return;
+            overlay.width = video.videoWidth;
+            overlay.height = video.videoHeight;
+            const faces = await model.estimateFaces(video, false);
+            const ctx = overlay.getContext('2d');
+            ctx.clearRect(0, 0, overlay.width, overlay.height);
+            drawFaces(ctx, faces);
+            showResult(faces);
+            requestAnimationFrame(loop);
+        }
+
+        async function startCamera() {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ video: true });
+            } catch (err) {
+                resultEl.textContent = 'เปิดกล้องไม่ได้: ' + err.message;
+                return;
+            }
+            imgBox.style.display = 'none';
+            camBox.style.display = 'inline-block';
+            video.srcObject = stream;
+            await video.play();
+            running = true;
+            stopBtn.disabled = false;
+            loop();
+        }
+
+        function stopCamera() {
+            running = false;
+            if (stream) stream.getTracks().forEach(t => t.stop());
+            stream = null;
+            camBox.style.display = 'none';
+            stopBtn.disabled = true;
+        }
+
+        camBtn.addEventListener('click', startCamera);
+        stopBtn.addEventListener('click', stopCamera);
+
+        // ---------- โหลดโมเดล ----------
+        async function main() {
+            try {
+                model = await blazeface.load();
+                statusEl.textContent = 'โหลดโมเดลสำเร็จ เลือกรูปหรือเปิดกล้องได้เลย';
+                uploader.disabled = false;
+                camBtn.disabled = false;
+            } catch (err) {
+                statusEl.textContent = 'โหลดโมเดลไม่สำเร็จ ดู Console (F12)';
+                console.error(err);
+            }
+        }
+        main();
+    </script>
+</body>
+</html>
